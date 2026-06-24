@@ -1,6 +1,4 @@
-data/
 *.zip
-outputs/
 wandb/
 __pycache__/
 *.pyc
