@@ -1,0 +1,18 @@
+data:
+  dir: data
+
+wandb:
+  project: 23f2002777-t22026
+  entity: 23f2002777-indian-institute-of-technology-madras-org
+
+outputs:
+  submissions_dir: outputs/submissions
+
+models:
+  tfidf:
+    stop_words: english
+  sentence_transformer:
+    model_name: all-MiniLM-L6-v2
+  llm:
+    model: claude-sonnet-4-6
+    top_k: 3
