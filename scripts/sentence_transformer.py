@@ -58,7 +58,7 @@ def run(model_name: str = DEFAULT_MODEL):
 
     model = SentenceTransformer(model_name)
     print(f'Model: {model_name}')
-    print(f'Embedding dim: {model.get_sentence_embedding_dimension()}')
+    print(f'Embedding dim: {model.get_embedding_dimension()}')
 
     train = load_train()
     test = load_test()
@@ -77,7 +77,7 @@ def run(model_name: str = DEFAULT_MODEL):
     print(f'Train MAP@3: {train_map3:.4f}')
     wandb.log({
         'train/map@3': train_map3,
-        'embedding_dim': model.get_sentence_embedding_dimension(),
+        'embedding_dim': model.get_embedding_dimension(),
     })
 
     # ── test predictions ──────────────────────────────────────────────────
