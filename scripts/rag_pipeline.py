@@ -32,7 +32,7 @@ from src.metrics import map_at_k
 
 RETRIEVER_MODEL = 'all-MiniLM-L6-v2'
 RERANKER_MODEL  = 'cross-encoder/ms-marco-MiniLM-L-6-v2'
-SUBMISSION_PATH = 'outputs/submissions/rag_submission.csv'
+SUBMISSION_PATH = 'outputs/submissions/rag_k{k}_submission.csv'
 
 
 def build_faiss_index(embeddings: np.ndarray) -> faiss.IndexFlatIP:
@@ -117,8 +117,9 @@ def run(top_k: int = 3):
         ranked = predict_row(row, test_embs[i])
         test_preds.append(ranked[:3])
 
-    make_submission(test['id'].tolist(), test_preds, SUBMISSION_PATH)
-    wandb.save(SUBMISSION_PATH)
+    sub_path = SUBMISSION_PATH.format(k=top_k)
+    make_submission(test['id'].tolist(), test_preds, sub_path)
+    wandb.save(sub_path)
     wandb.finish()
 
 
