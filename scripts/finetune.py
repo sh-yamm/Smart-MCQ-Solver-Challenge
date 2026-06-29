@@ -118,6 +118,7 @@ def build_lora_model(model_name: str, lora_r: int, lora_alpha: int):
         lora_alpha=lora_alpha,
         lora_dropout=0.1,
         target_modules=['query_proj', 'key_proj', 'value_proj'],
+        modules_to_save=['classifier', 'pooler'],
         bias='none',
     )
     model = get_peft_model(model, lora_cfg)
