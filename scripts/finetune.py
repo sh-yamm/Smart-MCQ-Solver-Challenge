@@ -37,7 +37,7 @@ DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 
 
 class MCQPairDataset(Dataset):
-    def __init__(self, df, tokenizer, max_length: int = 512):
+    def __init__(self, df, tokenizer, max_length: int = 256):
         self.pairs, self.labels = [], []
         for _, row in df.iterrows():
             for opt in OPTION_COLS:
@@ -59,7 +59,7 @@ class MCQPairDataset(Dataset):
 
 
 def build_lora_model(model_name: str, lora_r: int, lora_alpha: int):
-    model = AutoModelForSequenceClassification.from_pretrained(model_name, num_labels=1)
+    model = AutoModelForSequenceClassification.from_pretrained(model_name, num_labels=1, use_safetensors=True)
     lora_cfg = LoraConfig(
         task_type=TaskType.SEQ_CLS,
         r=lora_r,
@@ -73,23 +73,37 @@ def build_lora_model(model_name: str, lora_r: int, lora_alpha: int):
     return model
 
 
-def evaluate(model, tokenizer, df, desc='Eval') -> float:
+def evaluate(model, tokenizer, df, desc='Eval', batch_size: int = 32) -> float:
+    """Batched eval: encode all 5 options per question in one batch."""
     model.eval()
     predictions, actuals = [], []
-    with torch.no_grad():
-        for _, row in tqdm(df.iterrows(), total=len(df), desc=desc):
-            scores = {}
-            for opt in OPTION_COLS:
-                enc = tokenizer(
-                    str(row['prompt']), str(row[opt]),
-                    max_length=512, truncation=True,
-                    padding='max_length', return_tensors='pt',
-                ).to(DEVICE)
-                logit = model(**enc).logits.squeeze().item()
-                scores[opt] = logit
-            ranked = sorted(scores, key=scores.get, reverse=True)
-            predictions.append(ranked[:3])
-            actuals.append(row['answer'])
+
+    prompts = [str(r['prompt']) for _, r in df.iterrows()]
+    options = {o: [str(r[o]) for _, r in df.iterrows()] for o in OPTION_COLS}
+
+    # score every (prompt, option) pair in batches
+    all_scores = {o: [] for o in OPTION_COLS}
+    for o in OPTION_COLS:
+        pairs_a = prompts
+        pairs_b = options[o]
+        for start in tqdm(range(0, len(pairs_a), batch_size), desc=f'{desc} [{o}]'):
+            enc = tokenizer(
+                pairs_a[start:start+batch_size], pairs_b[start:start+batch_size],
+                max_length=256, truncation=True, padding=True, return_tensors='pt',
+            )
+            enc = {k: v.to(DEVICE) for k, v in enc.items()}
+            with torch.no_grad():
+                logits = model(**enc).logits.squeeze(-1).cpu().tolist()
+            if isinstance(logits, float):
+                logits = [logits]
+            all_scores[o].extend(logits)
+
+    for i, (_, row) in enumerate(df.iterrows()):
+        sims = {o: all_scores[o][i] for o in OPTION_COLS}
+        ranked = sorted(sims, key=sims.get, reverse=True)
+        predictions.append(ranked[:3])
+        actuals.append(row['answer'])
+
     return map_at_k(actuals, predictions)
 
 
@@ -159,7 +173,7 @@ def run(epochs: int = 5, lr: float = 2e-4, lora_r: int = 8, batch_size: int = 16
             for opt in OPTION_COLS:
                 enc = tokenizer(
                     str(row['prompt']), str(row[opt]),
-                    max_length=512, truncation=True,
+                    max_length=256, truncation=True,
                     padding='max_length', return_tensors='pt',
                 ).to(DEVICE)
                 scores[opt] = model(**enc).logits.squeeze().item()
