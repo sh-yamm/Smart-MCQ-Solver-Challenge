@@ -43,8 +43,8 @@ from tqdm import tqdm
 from src.data import load_train, load_test, make_submission, OPTION_COLS
 from src.metrics import map_at_k
 
-BASE_MODEL   = 'microsoft/deberta-v3-base'
-MODEL_SAVE   = 'outputs/models/deberta-lora'
+DEFAULT_MODEL = 'microsoft/deberta-v3-base'
+MODEL_SAVE    = 'outputs/models/deberta-lora'
 SUBMISSION_PATH = 'outputs/submissions/finetune_submission.csv'
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 
@@ -231,14 +231,16 @@ def evaluate(model, tokenizer, df, desc='Eval', batch_size: int = 32) -> float:
 
 
 def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
-        batch_size: int = 16, aug_factor: int = 3, patience: int = 3):
+        batch_size: int = 16, aug_factor: int = 3, patience: int = 3,
+        base_model: str = DEFAULT_MODEL):
     os.makedirs('outputs/models', exist_ok=True)
+    model_tag = base_model.split('/')[-1]
 
     wandb.init(
         project='23f2002777-t22026',
-        name=f'deberta-base-ce-r{lora_r}-aug{aug_factor}-e{epochs}',
+        name=f'{model_tag}-ce-r{lora_r}-aug{aug_factor}-e{epochs}',
         config={
-            'base_model': BASE_MODEL, 'lora_r': lora_r,
+            'base_model': base_model, 'lora_r': lora_r,
             'lora_alpha': lora_r * 2, 'epochs': epochs,
             'lr': lr, 'batch_size': batch_size, 'device': DEVICE,
             'aug_factor': aug_factor, 'loss': 'cross-entropy',
@@ -257,8 +259,8 @@ def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
     train_df, val_df = train_test_split(all_train, test_size=0.15, random_state=42)
     print(f'Train: {len(train_df)} | Val: {len(val_df)}')
 
-    tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
-    model     = build_lora_model(BASE_MODEL, lora_r=lora_r, lora_alpha=lora_r * 2).to(DEVICE)
+    tokenizer = AutoTokenizer.from_pretrained(base_model)
+    model     = build_lora_model(base_model, lora_r=lora_r, lora_alpha=lora_r * 2).to(DEVICE)
     model.enable_input_require_grads()
     model.gradient_checkpointing_enable()
 
@@ -328,7 +330,7 @@ def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
     # Reload best checkpoint
     from peft import PeftModel
     base  = AutoModelForSequenceClassification.from_pretrained(
-        BASE_MODEL, num_labels=1, use_safetensors=True,
+        base_model, num_labels=1, use_safetensors=True,
     )
     model = PeftModel.from_pretrained(base, MODEL_SAVE).to(DEVICE)
     model.eval()
@@ -360,6 +362,7 @@ if __name__ == '__main__':
     parser.add_argument('--batch-size', type=int,   default=16)
     parser.add_argument('--aug-factor', type=int,   default=3)
     parser.add_argument('--patience',   type=int,   default=3)
+    parser.add_argument('--model',      type=str,   default=DEFAULT_MODEL)
     args = parser.parse_args()
     run(args.epochs, args.lr, args.lora_r, args.batch_size,
-        args.aug_factor, args.patience)
+        args.aug_factor, args.patience, args.model)
