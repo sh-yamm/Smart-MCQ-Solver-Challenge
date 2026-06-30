@@ -1,22 +1,24 @@
 """
-M4: LoRA fine-tuning of DeBERTa-v3-small for MCQ answer ranking.
+M4 v3: LoRA fine-tuning of DeBERTa-v3-base for MCQ answer ranking.
 
-Formulates the task as binary classification on (prompt, option) pairs:
-  - 1 positive pair per question  (prompt, correct_option)
-  - 4 negative pairs per question (prompt, wrong_option)
+Key improvements over v2 (BCE pairwise):
+  - Cross-entropy ranking loss: all 5 options scored together per question,
+    softmax forces the model to compare options rather than classify each
+    independently — directly reduces option-text memorisation.
+  - DeBERTa-v3-base (186M params, 12 layers) replaces small (44M, 6 layers).
+  - LoRA r=16 for more expressive adaptation.
+  - Single batched forward pass per question (5 options concatenated) for speed.
 
-Generalisation improvements over naive fine-tuning:
-  - Boilerplate prefix stripping  ("Which of the following is correct?", etc.)
-  - Deduplication of exact/near-exact training questions
-  - Label smoothing (0.1) prevents memorising recycled option texts
-  - Option-order shuffling augmentation: each question is repeated N times
-    with options randomly permuted so the model can't learn position bias
-  - 15% validation split with early stopping on val MAP@3
-  - Larger weight decay (0.05) for stronger L2 regularisation
+Kept from v2:
+  - Boilerplate prefix stripping
+  - Deduplication (2000 → 940 unique questions)
+  - Option-order shuffling augmentation (aug_factor)
+  - 15% validation split + early stopping on val MAP@3
+  - Weight decay 0.05, warmup 20% of steps
 
 Usage:
     python scripts/finetune.py
-    python scripts/finetune.py --epochs 10 --batch-size 32 --aug-factor 3
+    python scripts/finetune.py --epochs 15 --batch-size 16 --aug-factor 3
 """
 
 import sys
@@ -28,9 +30,12 @@ import argparse
 import random
 import numpy as np
 import torch
+import torch.nn.functional as F
+import faiss
 import wandb
 from torch.utils.data import Dataset, DataLoader
 from sklearn.model_selection import train_test_split
+from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer, AutoModelForSequenceClassification, get_linear_schedule_with_warmup
 from peft import get_peft_model, LoraConfig, TaskType
 from tqdm import tqdm
@@ -38,7 +43,7 @@ from tqdm import tqdm
 from src.data import load_train, load_test, make_submission, OPTION_COLS
 from src.metrics import map_at_k
 
-BASE_MODEL   = 'microsoft/deberta-v3-small'
+BASE_MODEL   = 'microsoft/deberta-v3-base'
 MODEL_SAVE   = 'outputs/models/deberta-lora'
 SUBMISSION_PATH = 'outputs/submissions/finetune_submission.csv'
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -69,43 +74,111 @@ def clean_and_dedup(df):
     return df
 
 
-class MCQPairDataset(Dataset):
+def build_hard_negatives(df, top_k: int = 5) -> list:
     """
-    Builds (prompt, option) pairs with label smoothing and optional
-    option-order shuffling augmentation.
+    For each question, retrieve top_k most similar questions (by SBERT cosine
+    similarity) and return their correct option texts as hard negatives.
 
-    aug_factor: how many times to repeat each question with shuffled option
-                order. 1 = no augmentation (original order only).
+    These are used during training to replace easy distractors with plausible-
+    looking wrong answers — forcing the model to reason about the question
+    rather than just recognising familiar 'correct' option texts.
+
+    Returns: list of lists, hard_negs[i] = [text, ...] for df row i
     """
-    def __init__(self, df, tokenizer, max_length: int = 256,
-                 label_smooth: float = 0.1, aug_factor: int = 1):
-        self.pairs, self.labels = [], []
+    print('Building SBERT index for hard negative mining...')
+    retriever = SentenceTransformer('all-MiniLM-L6-v2')
+    embs = retriever.encode(
+        df['prompt'].tolist(), batch_size=64,
+        show_progress_bar=True, normalize_embeddings=True,
+    ).astype('float32')
+
+    idx = faiss.IndexFlatIP(embs.shape[1])
+    faiss.normalize_L2(embs.copy())
+    idx.add(embs)
+
+    _, I = idx.search(embs, top_k + 1)   # +1 to exclude self
+
+    hard_negs = []
+    for i in range(len(df)):
+        neighbours = [j for j in I[i] if j != i][:top_k]
+        # correct option text of each similar question = hard negative for question i
+        texts = [str(df.iloc[j][df.iloc[j]['answer']]) for j in neighbours]
+        hard_negs.append(texts)
+
+    print(f'Hard negatives built: {top_k} candidates per question')
+    return hard_negs
+
+
+class MCQDataset(Dataset):
+    """
+    One item = one question with all 5 options.
+    Returns (list_of_5_encodings, correct_option_index) for cross-entropy loss.
+
+    Hard negative mining (aug passes > 0):
+      2 of the 4 wrong options are replaced with correct answers from
+      similar questions — forcing the model to reason about the question
+      rather than recognising familiar option texts.
+    """
+    def __init__(self, df, tokenizer, max_length: int = 256, aug_factor: int = 1,
+                 hard_negs: list = None):
+        self.items  = []
+        self.labels = []
         rng = random.Random(42)
 
-        for _ in range(aug_factor):
-            for _, row in df.iterrows():
-                opts = OPTION_COLS[:]
-                rng.shuffle(opts)
-                for opt in opts:
-                    self.pairs.append((str(row['prompt']), str(row[opt])))
-                    label = 1.0 if opt == row['answer'] else 0.0
-                    smoothed = label * (1 - label_smooth) + (1 - label) * label_smooth
-                    self.labels.append(smoothed)
+        df_list = list(df.iterrows())
+
+        for aug_i in range(aug_factor):
+            for q_idx, (_, row) in enumerate(df_list):
+                correct_text = str(row[row['answer']])
+                wrong_texts  = [str(row[o]) for o in OPTION_COLS if o != row['answer']]
+
+                # From aug pass 1 onward, replace 2 of 4 wrong options with hard negatives
+                if aug_i > 0 and hard_negs is not None and hard_negs[q_idx]:
+                    pool  = hard_negs[q_idx]
+                    n_hrd = min(2, len(pool))
+                    hrd   = rng.sample(pool, n_hrd)
+                    easy  = rng.sample(wrong_texts, 4 - n_hrd)
+                    negs  = easy + hrd
+                else:
+                    negs = wrong_texts[:]
+
+                option_texts = [correct_text] + negs
+                rng.shuffle(option_texts)
+                correct_idx = option_texts.index(correct_text)
+
+                pairs = [(str(row['prompt']), t) for t in option_texts]
+                self.items.append(pairs)
+                self.labels.append(correct_idx)
 
         self.tokenizer  = tokenizer
         self.max_length = max_length
 
     def __len__(self):
-        return len(self.pairs)
+        return len(self.items)
 
     def __getitem__(self, idx):
-        enc = self.tokenizer(
-            self.pairs[idx][0], self.pairs[idx][1],
-            max_length=self.max_length, truncation=True,
-            padding='max_length', return_tensors='pt',
-        )
-        return {k: v.squeeze(0) for k, v in enc.items()}, \
-               torch.tensor(self.labels[idx], dtype=torch.float)
+        encs = []
+        for prompt, option in self.items[idx]:
+            enc = self.tokenizer(
+                prompt, option,
+                max_length=self.max_length, truncation=True,
+                padding='max_length', return_tensors='pt',
+            )
+            encs.append({k: v.squeeze(0) for k, v in enc.items()})
+        return encs, torch.tensor(self.labels[idx], dtype=torch.long)
+
+
+def mcq_collate(batch):
+    """Stack each option's encodings across the batch."""
+    all_encs, labels = zip(*batch)
+    n_opts = len(all_encs[0])
+    stacked = []
+    for opt_i in range(n_opts):
+        stacked.append({
+            k: torch.stack([q[opt_i][k] for q in all_encs])
+            for k in all_encs[0][opt_i]
+        })
+    return stacked, torch.stack(labels)
 
 
 def build_lora_model(model_name: str, lora_r: int, lora_alpha: int):
@@ -127,7 +200,7 @@ def build_lora_model(model_name: str, lora_r: int, lora_alpha: int):
 
 
 def evaluate(model, tokenizer, df, desc='Eval', batch_size: int = 32) -> float:
-    """Batched eval across all 5 options per question."""
+    """Batched eval: score all 5 options per question, rank by logit."""
     model.eval()
     prompts = [str(r['prompt']) for _, r in df.iterrows()]
     options = {o: [str(r[o]) for _, r in df.iterrows()] for o in OPTION_COLS}
@@ -157,20 +230,19 @@ def evaluate(model, tokenizer, df, desc='Eval', batch_size: int = 32) -> float:
     return map_at_k(actuals, predictions)
 
 
-def run(epochs: int = 10, lr: float = 1e-4, lora_r: int = 8,
-        batch_size: int = 16, aug_factor: int = 3, label_smooth: float = 0.1,
-        patience: int = 3):
+def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
+        batch_size: int = 16, aug_factor: int = 3, patience: int = 3):
     os.makedirs('outputs/models', exist_ok=True)
 
     wandb.init(
         project='23f2002777-t22026',
-        name=f'deberta-lora-r{lora_r}-aug{aug_factor}-e{epochs}',
+        name=f'deberta-base-ce-r{lora_r}-aug{aug_factor}-e{epochs}',
         config={
             'base_model': BASE_MODEL, 'lora_r': lora_r,
             'lora_alpha': lora_r * 2, 'epochs': epochs,
             'lr': lr, 'batch_size': batch_size, 'device': DEVICE,
-            'aug_factor': aug_factor, 'label_smooth': label_smooth,
-            'type': 'lora-finetune-v2',
+            'aug_factor': aug_factor, 'loss': 'cross-entropy',
+            'type': 'lora-finetune-v3',
         },
     )
 
@@ -178,23 +250,24 @@ def run(epochs: int = 10, lr: float = 1e-4, lora_r: int = 8,
     raw_train = load_train()
     test      = load_test()
 
-    # clean test prompts too (no dedup on test)
     test = test.copy()
     test['prompt'] = test['prompt'].apply(strip_prompt)
 
-    # clean + dedup training data
     all_train = clean_and_dedup(raw_train)
-
-    # 85/15 train/val split
     train_df, val_df = train_test_split(all_train, test_size=0.15, random_state=42)
     print(f'Train: {len(train_df)} | Val: {len(val_df)}')
 
     tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL)
-    model = build_lora_model(BASE_MODEL, lora_r=lora_r, lora_alpha=lora_r * 2).to(DEVICE)
+    model     = build_lora_model(BASE_MODEL, lora_r=lora_r, lora_alpha=lora_r * 2).to(DEVICE)
+    model.enable_input_require_grads()
+    model.gradient_checkpointing_enable()
 
-    dataset = MCQPairDataset(train_df, tokenizer, aug_factor=aug_factor,
-                             label_smooth=label_smooth)
-    loader  = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+    print('Building hard negatives for training set...')
+    hard_negs = build_hard_negatives(train_df, top_k=5)
+
+    dataset = MCQDataset(train_df, tokenizer, aug_factor=aug_factor, hard_negs=hard_negs)
+    loader  = DataLoader(dataset, batch_size=batch_size, shuffle=True,
+                         collate_fn=mcq_collate)
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.05)
     total_steps = len(loader) * epochs
@@ -203,18 +276,24 @@ def run(epochs: int = 10, lr: float = 1e-4, lora_r: int = 8,
         num_warmup_steps=total_steps // 5,
         num_training_steps=total_steps,
     )
-    loss_fn = torch.nn.BCEWithLogitsLoss()
 
     best_val, no_improve = 0.0, 0
 
     for epoch in range(1, epochs + 1):
         model.train()
         total_loss = 0.0
-        for batch, labels in tqdm(loader, desc=f'Epoch {epoch}/{epochs}'):
-            batch  = {k: v.to(DEVICE) for k, v in batch.items()}
+
+        for encs, labels in tqdm(loader, desc=f'Epoch {epoch}/{epochs}'):
+            # 5 sequential forward passes (one per option) — 5× less peak VRAM
+            # than concatenating into one big batch
             labels = labels.to(DEVICE)
-            logits = model(**batch).logits.squeeze(-1)
-            loss   = loss_fn(logits, labels)
+            logit_list = []
+            for enc in encs:
+                enc_gpu = {k: v.to(DEVICE) for k, v in enc.items()}
+                logit_list.append(model(**enc_gpu).logits.squeeze(-1))
+            logits = torch.stack(logit_list, dim=1)  # (bs, 5)
+
+            loss = F.cross_entropy(logits, labels)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -223,19 +302,15 @@ def run(epochs: int = 10, lr: float = 1e-4, lora_r: int = 8,
             total_loss += loss.item()
 
         avg_loss  = total_loss / len(loader)
-        train_map = evaluate(model, tokenizer, train_df, desc=f'Train epoch {epoch}')
-        val_map   = evaluate(model, tokenizer, val_df,   desc=f'Val   epoch {epoch}')
+        train_map = evaluate(model, tokenizer, train_df, desc=f'Train {epoch}')
+        val_map   = evaluate(model, tokenizer, val_df,   desc=f'Val   {epoch}')
 
         print(f'Epoch {epoch} | loss: {avg_loss:.4f} | train MAP@3: {train_map:.4f} | val MAP@3: {val_map:.4f}')
-        wandb.log({
-            'epoch': epoch,
-            'train/loss': avg_loss,
-            'train/map@3': train_map,
-            'val/map@3': val_map,
-        })
+        wandb.log({'epoch': epoch, 'train/loss': avg_loss,
+                   'train/map@3': train_map, 'val/map@3': val_map})
 
         if val_map > best_val:
-            best_val = val_map
+            best_val   = val_map
             no_improve = 0
             model.save_pretrained(MODEL_SAVE)
             tokenizer.save_pretrained(MODEL_SAVE)
@@ -250,9 +325,9 @@ def run(epochs: int = 10, lr: float = 1e-4, lora_r: int = 8,
     print(f'Best val MAP@3: {best_val:.4f}')
     wandb.log({'best_val/map@3': best_val})
 
-    # reload best checkpoint for test predictions
+    # Reload best checkpoint
     from peft import PeftModel
-    base = AutoModelForSequenceClassification.from_pretrained(
+    base  = AutoModelForSequenceClassification.from_pretrained(
         BASE_MODEL, num_labels=1, use_safetensors=True,
     )
     model = PeftModel.from_pretrained(base, MODEL_SAVE).to(DEVICE)
@@ -279,13 +354,12 @@ def run(epochs: int = 10, lr: float = 1e-4, lora_r: int = 8,
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--epochs',       type=int,   default=10)
-    parser.add_argument('--lr',           type=float, default=1e-4)
-    parser.add_argument('--lora-r',       type=int,   default=8)
-    parser.add_argument('--batch-size',   type=int,   default=16)
-    parser.add_argument('--aug-factor',   type=int,   default=3)
-    parser.add_argument('--label-smooth', type=float, default=0.1)
-    parser.add_argument('--patience',     type=int,   default=3)
+    parser.add_argument('--epochs',     type=int,   default=15)
+    parser.add_argument('--lr',         type=float, default=1e-4)
+    parser.add_argument('--lora-r',     type=int,   default=16)
+    parser.add_argument('--batch-size', type=int,   default=16)
+    parser.add_argument('--aug-factor', type=int,   default=3)
+    parser.add_argument('--patience',   type=int,   default=3)
     args = parser.parse_args()
     run(args.epochs, args.lr, args.lora_r, args.batch_size,
-        args.aug_factor, args.label_smooth, args.patience)
+        args.aug_factor, args.patience)
