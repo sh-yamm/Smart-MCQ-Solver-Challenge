@@ -21,5 +21,5 @@ def make_submission(ids, predictions: list[list[str]], path: str) -> pd.DataFram
         'Prediction': [' '.join(p[:3]) for p in predictions],
     })
     df.to_csv(path, index=False)
-    print(f'Saved {len(df)} rows → {path}')
+    print(f'Saved {len(df)} rows -> {path}')
     return df
