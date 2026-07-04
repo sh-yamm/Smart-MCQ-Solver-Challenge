@@ -180,7 +180,8 @@ def score_df(model, tokenizer, df, batch_size: int = 32) -> dict:
 
 
 def train_fold(fold_idx, train_df, val_df, base_model, tokenizer,
-               epochs, lr, lora_r, batch_size, aug_factor, patience) -> str:
+               epochs, lr, lora_r, batch_size, aug_factor, patience,
+               rdrop_alpha: float = 0.5) -> str:
     """Train one fold and return the save path."""
     save_path = os.path.join(KFOLD_SAVE_DIR, f'fold_{fold_idx}')
     os.makedirs(save_path, exist_ok=True)
@@ -206,12 +207,18 @@ def train_fold(fold_idx, train_df, val_df, base_model, tokenizer,
         total_loss = 0.0
         for encs, labels in tqdm(loader, desc=f'Fold {fold_idx} E{epoch}/{epochs}', leave=False):
             labels = labels.to(DEVICE)
-            logit_list = []
+            logit_list_1, logit_list_2 = [], []
             for enc in encs:
                 enc_gpu = {k: v.to(DEVICE) for k, v in enc.items()}
-                logit_list.append(model(**enc_gpu).logits.squeeze(-1))
-            logits = torch.stack(logit_list, dim=1)
-            loss = F.cross_entropy(logits, labels)
+                logit_list_1.append(model(**enc_gpu).logits.squeeze(-1))
+                logit_list_2.append(model(**enc_gpu).logits.squeeze(-1))
+            logits1 = torch.stack(logit_list_1, dim=1)
+            logits2 = torch.stack(logit_list_2, dim=1)
+            ce_loss = (F.cross_entropy(logits1, labels) + F.cross_entropy(logits2, labels)) / 2
+            p1, p2 = F.softmax(logits1, -1), F.softmax(logits2, -1)
+            kl = (F.kl_div(p1.log(), p2, reduction='batchmean') +
+                  F.kl_div(p2.log(), p1, reduction='batchmean')) / 2
+            loss = ce_loss + rdrop_alpha * kl
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -252,7 +259,7 @@ def train_fold(fold_idx, train_df, val_df, base_model, tokenizer,
 
 def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
         batch_size: int = 4, aug_factor: int = 3, patience: int = 3,
-        base_model: str = DEFAULT_MODEL):
+        base_model: str = DEFAULT_MODEL, rdrop_alpha: float = 0.5):
 
     os.makedirs(KFOLD_SAVE_DIR, exist_ok=True)
     os.makedirs('outputs/submissions', exist_ok=True)
@@ -265,7 +272,7 @@ def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
             'base_model': base_model, 'n_folds': N_FOLDS, 'lora_r': lora_r,
             'lora_alpha': lora_r * 2, 'epochs': epochs, 'lr': lr,
             'batch_size': batch_size, 'aug_factor': aug_factor,
-            'loss': 'cross-entropy', 'type': 'kfold-lora',
+            'loss': 'cross-entropy+rdrop', 'rdrop_alpha': rdrop_alpha, 'type': 'kfold-lora',
         },
     )
 
@@ -293,7 +300,7 @@ def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
 
         save_path = train_fold(
             fold_idx, fold_train, fold_val, base_model, tokenizer,
-            epochs, lr, lora_r, batch_size, aug_factor, patience,
+            epochs, lr, lora_r, batch_size, aug_factor, patience, rdrop_alpha,
         )
 
         # Reload best checkpoint for this fold
@@ -345,7 +352,8 @@ if __name__ == '__main__':
     parser.add_argument('--batch-size', type=int,   default=4)
     parser.add_argument('--aug-factor', type=int,   default=3)
     parser.add_argument('--patience',   type=int,   default=3)
-    parser.add_argument('--model',      type=str,   default=DEFAULT_MODEL)
+    parser.add_argument('--model',       type=str,   default=DEFAULT_MODEL)
+    parser.add_argument('--rdrop-alpha', type=float, default=0.5)
     args = parser.parse_args()
     run(args.epochs, args.lr, args.lora_r, args.batch_size,
-        args.aug_factor, args.patience, args.model)
+        args.aug_factor, args.patience, args.model, args.rdrop_alpha)

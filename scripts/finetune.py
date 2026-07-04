@@ -232,7 +232,7 @@ def evaluate(model, tokenizer, df, desc='Eval', batch_size: int = 32) -> float:
 
 def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
         batch_size: int = 16, aug_factor: int = 3, patience: int = 3,
-        base_model: str = DEFAULT_MODEL):
+        base_model: str = DEFAULT_MODEL, rdrop_alpha: float = 0.5):
     os.makedirs('outputs/models', exist_ok=True)
     model_tag = base_model.split('/')[-1]
 
@@ -286,16 +286,19 @@ def run(epochs: int = 15, lr: float = 1e-4, lora_r: int = 16,
         total_loss = 0.0
 
         for encs, labels in tqdm(loader, desc=f'Epoch {epoch}/{epochs}'):
-            # 5 sequential forward passes (one per option) — 5× less peak VRAM
-            # than concatenating into one big batch
             labels = labels.to(DEVICE)
-            logit_list = []
+            logit_list_1, logit_list_2 = [], []
             for enc in encs:
                 enc_gpu = {k: v.to(DEVICE) for k, v in enc.items()}
-                logit_list.append(model(**enc_gpu).logits.squeeze(-1))
-            logits = torch.stack(logit_list, dim=1)  # (bs, 5)
-
-            loss = F.cross_entropy(logits, labels)
+                logit_list_1.append(model(**enc_gpu).logits.squeeze(-1))
+                logit_list_2.append(model(**enc_gpu).logits.squeeze(-1))
+            logits1 = torch.stack(logit_list_1, dim=1)
+            logits2 = torch.stack(logit_list_2, dim=1)
+            ce_loss = (F.cross_entropy(logits1, labels) + F.cross_entropy(logits2, labels)) / 2
+            p1, p2 = F.softmax(logits1, -1), F.softmax(logits2, -1)
+            kl = (F.kl_div(p1.log(), p2, reduction='batchmean') +
+                  F.kl_div(p2.log(), p1, reduction='batchmean')) / 2
+            loss = ce_loss + rdrop_alpha * kl
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step()
@@ -362,7 +365,8 @@ if __name__ == '__main__':
     parser.add_argument('--batch-size', type=int,   default=16)
     parser.add_argument('--aug-factor', type=int,   default=3)
     parser.add_argument('--patience',   type=int,   default=3)
-    parser.add_argument('--model',      type=str,   default=DEFAULT_MODEL)
+    parser.add_argument('--model',       type=str,   default=DEFAULT_MODEL)
+    parser.add_argument('--rdrop-alpha', type=float, default=0.5)
     args = parser.parse_args()
     run(args.epochs, args.lr, args.lora_r, args.batch_size,
-        args.aug_factor, args.patience, args.model)
+        args.aug_factor, args.patience, args.model, args.rdrop_alpha)
