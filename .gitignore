@@ -11,3 +11,4 @@ venv/
 *.pt
 *.bin
 *.safetensors
+outputs/models/
