@@ -21,8 +21,7 @@ import argparse
 import numpy as np
 import pandas as pd
 
-from src.data import load_train, make_submission, OPTION_COLS
-from src.metrics import map_at_k
+from src.data import make_submission, OPTION_COLS
 
 SUBMISSION_PATH = 'outputs/submissions/blended_submission.csv'
 BORDA_WEIGHTS   = {1: 5, 2: 4, 3: 3, 0: 0}   # rank 4/5 (absent from top-3) → 0
@@ -55,28 +54,6 @@ def blend(df_a: pd.DataFrame, df_b: pd.DataFrame, alpha: float) -> list:
         ranked = sorted(OPTION_COLS, key=combined.get, reverse=True)
         preds.append(ranked[:3])
     return preds
-
-
-def sweep_on_train(path_a: str, path_b: str) -> float:
-    """
-    Approximate alpha sweep using training submission CSVs.
-    We need to re-generate train predictions from both models, but since we
-    only have test CSVs, we sweep alpha and report on train set by loading
-    raw train CSV and comparing with the per-alpha ranking.
-
-    Instead, we sweep alphas and pick the one that maximises Borda agreement
-    with the pure kfold submission (as a proxy, since kfold already has OOF).
-    In practice: just run a few candidate alphas and report.
-    """
-    train    = load_train()
-    actuals  = train['answer'].tolist()
-
-    sub_a = pd.read_csv(path_a)
-    sub_b = pd.read_csv(path_b)
-
-    # These are TEST submissions — we can't evaluate them against train labels.
-    # Return None so the caller knows to skip the sweep.
-    return None
 
 
 def run(path_a: str, path_b: str, alpha: float = None):

@@ -1,3 +1,15 @@
+"""
+MAP@3 evaluation metric for MCQ ranking.
+
+Scoring per question:
+  correct answer ranked 1st  -> AP = 1.000
+  correct answer ranked 2nd  -> AP = 0.500
+  correct answer ranked 3rd  -> AP = 0.333
+  correct answer not in top 3 -> AP = 0.000
+
+MAP@3 is the mean of AP@3 across all questions.
+"""
+
 import numpy as np
 
 

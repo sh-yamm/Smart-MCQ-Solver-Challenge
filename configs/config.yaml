@@ -7,12 +7,26 @@ wandb:
 
 outputs:
   submissions_dir: outputs/submissions
+  models_dir: outputs/models
 
 models:
   tfidf:
     stop_words: english
   sentence_transformer:
     model_name: all-MiniLM-L6-v2
-  llm:
-    model: claude-sonnet-4-6
-    top_k: 3
+  finetune:
+    base_model: microsoft/deberta-v3-base
+    lora_r: 16
+    epochs: 15
+    batch_size: 16
+    aug_factor: 3
+    patience: 3
+    rdrop_alpha: 0.5
+  kfold:
+    n_folds: 5
+    base_model: microsoft/deberta-v3-base
+    lora_r: 16
+    epochs: 15
+    batch_size: 4
+    aug_factor: 3
+    patience: 3

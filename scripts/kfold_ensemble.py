@@ -87,6 +87,23 @@ def build_hard_negatives(df, top_k: int = 5) -> list:
 
 
 class MCQDataset(Dataset):
+    """
+    One item = one question with all 5 answer options.
+
+    Returns (list_of_5_encodings, correct_option_index).
+    The correct index is used as the target for cross-entropy loss, which
+    forces the model to compare all options simultaneously rather than
+    classifying each option independently.
+
+    Augmentation (aug_factor > 1):
+      - On aug pass 0: use the original 4 wrong options.
+      - On aug passes 1+: replace 2 of the 4 wrong options with correct answers
+        from semantically similar questions (hard negatives). This prevents the
+        model from memorising a fixed set of 'familiar wrong' option texts and
+        forces it to reason about the question.
+      - Option order is randomly shuffled each pass to break position bias
+        (answer B appears most frequently in the dataset at 24.5%).
+    """
     def __init__(self, df, tokenizer, max_length: int = 256, aug_factor: int = 1,
                  hard_negs: list = None):
         self.items  = []
@@ -129,6 +146,14 @@ class MCQDataset(Dataset):
 
 
 def mcq_collate(batch):
+    """
+    Custom collate for MCQDataset.
+
+    DataLoader default collate cannot handle a list-of-dicts-of-tensors.
+    This stacks each option's tensors across the batch separately, producing
+    one dict per option position (shape: [batch, seq_len]) instead of one
+    nested structure per sample.
+    """
     all_encs, labels = zip(*batch)
     n_opts = len(all_encs[0])
     stacked = []
@@ -141,6 +166,14 @@ def mcq_collate(batch):
 
 
 def build_lora_model(model_name: str, lora_r: int, lora_alpha: int):
+    """
+    Wrap a sequence-classification model with LoRA adapters.
+
+    Only the Q/K/V projection weights are adapted (low-rank delta matrices),
+    while the classifier head and pooler are saved in full precision via
+    modules_to_save — critical because these are randomly initialised and
+    cannot be reconstructed from the base checkpoint alone.
+    """
     model = AutoModelForSequenceClassification.from_pretrained(
         model_name, num_labels=1, use_safetensors=True,
     )
