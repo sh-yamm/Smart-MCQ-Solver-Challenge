@@ -29,13 +29,12 @@ Given a multiple-choice question with 5 options (A–E), predict the **top 3 mos
 | 2 | `word2vec_scratch.py` | LSA (TF-IDF + TruncatedSVD 300-dim) | From scratch | 0.2864 |
 | 3 | `sentence_transformer.py` | SBERT `all-MiniLM-L6-v2` | Pretrained | ~0.42 |
 | 4 | `sentence_transformer.py` | SBERT `all-mpnet-base-v2` | Pretrained | ~0.42 |
-| 5 | `zero_shot.py` | Zero-shot NLI (NLI-DeBERTa-v3-small) | Pretrained | — |
-| 6 | `cross_encoder.py` | Cross-encoder `ms-marco-MiniLM-L-6-v2` | Pretrained | 0.4631 |
-| 7 | `rag_pipeline.py` | SBERT retrieval + cross-encoder reranker (k=7) | Pretrained + RAG | 0.6600 |
-| 8 | `finetune.py` | DeBERTa-v3-small + LoRA (v1) | Fine-tuned | 0.6999 |
-| 9 | `finetune.py` | DeBERTa-v3-base + LoRA + CE loss | Fine-tuned | 0.7477 |
-| 10 | `finetune.py` | DeBERTa-v3-large + LoRA | Fine-tuned | 0.7548 |
-| 11 | `kfold_ensemble.py` | 5-fold DeBERTa-v3-base ensemble | Fine-tuned | **0.7556** |
+| 5 | `cross_encoder.py` | Cross-encoder `ms-marco-MiniLM-L-6-v2` | Pretrained | 0.4631 |
+| 6 | `rag_pipeline.py` | SBERT retrieval + cross-encoder reranker (k=7) | Pretrained + RAG | 0.6600 |
+| 7 | `finetune.py` | DeBERTa-v3-small + LoRA (v1) | Fine-tuned | 0.6999 |
+| 8 | `finetune.py` | DeBERTa-v3-base + LoRA + CE loss | Fine-tuned | 0.7477 |
+| 9 | `finetune.py` | DeBERTa-v3-large + LoRA | Fine-tuned | 0.7548 |
+| 10 | `kfold_ensemble.py` | 5-fold DeBERTa-v3-base ensemble | Fine-tuned | **0.7556** |
 
 ---
 
@@ -52,7 +51,6 @@ smart-mcq-solver-challenge/
 │   ├── baseline_tfidf.py       # M1: TF-IDF cosine similarity (from-scratch baseline)
 │   ├── word2vec_scratch.py     # M1: LSA word embeddings via TF-IDF + TruncatedSVD
 │   ├── sentence_transformer.py # M2: Pretrained SBERT bi-encoder similarity
-│   ├── zero_shot.py            # M2: Zero-shot NLI classification (no fine-tuning)
 │   ├── cross_encoder.py        # M2/M3: Cross-encoder joint prompt+option scoring
 │   ├── rag_pipeline.py         # M3: RAG — SBERT retrieval + cross-encoder reranker
 │   ├── finetune.py             # M4: LoRA fine-tuning of DeBERTa on MCQ pairs
@@ -132,17 +130,6 @@ Uses a pretrained Sentence Transformer model to embed prompts and options into a
 ```bash
 python scripts/sentence_transformer.py
 python scripts/sentence_transformer.py --model all-mpnet-base-v2
-```
-
----
-
-### `scripts/zero_shot.py`
-**Milestone 2 — Zero-shot NLI classification**
-
-Frames each (prompt, option) pair as a natural language inference problem: the prompt is the premise, the option is the hypothesis, and the model scores the probability of entailment. No fine-tuning required. Uses HuggingFace `pipeline('zero-shot-classification')`.
-
-```bash
-python scripts/zero_shot.py
 ```
 
 ---
@@ -317,7 +304,7 @@ Tracked metrics per run:
 |-----------|----------|-------|--------|
 | M0 | Jun 22, 2026 | Setup & orientation | Done |
 | M1 | Jun 24, 2026 | TF-IDF, embeddings, MAP@3 | Done |
-| M2 | Jul 1, 2026 | Transformers, SBERT, zero-shot | Done |
+| M2 | Jul 1, 2026 | Transformers, SBERT, cross-encoder | Done |
 | M3 | Jul 8, 2026 | RAG pipeline, FAISS | Done |
 | M4 | Jul 15, 2026 | LoRA fine-tuning | Done |
 | M5 | Jul 21, 2026 | Ensembling | Done |
