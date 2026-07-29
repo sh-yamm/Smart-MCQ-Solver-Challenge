@@ -238,22 +238,29 @@ def train_fold(fold_idx, train_df, val_df, tr_feats, val_feats, tr_embs, tr_doma
         for encs, dom_feats, labels in loader:
             labels = labels.to(DEVICE)
             dom_feats = dom_feats.to(DEVICE)
-            logits1, logits2 = [], []
+            logits1 = []
             for enc in encs:
                 e = {k: v.to(DEVICE) for k, v in enc.items()}
                 logits1.append(model(input_ids=e['input_ids'],
                                      attention_mask=e['attention_mask'],
                                      domain_feature=dom_feats))
-                logits2.append(model(input_ids=e['input_ids'],
-                                     attention_mask=e['attention_mask'],
-                                     domain_feature=dom_feats))
             l1 = torch.stack(logits1, dim=1)
-            l2 = torch.stack(logits2, dim=1)
-            ce = (F.cross_entropy(l1, labels) + F.cross_entropy(l2, labels)) / 2
-            p1, p2 = F.softmax(l1, -1), F.softmax(l2, -1)
-            kl = (F.kl_div(p1.log(), p2, reduction='batchmean') +
-                  F.kl_div(p2.log(), p1, reduction='batchmean')) / 2
-            loss = ce + args.rdrop_alpha * kl
+            if args.rdrop_alpha > 0:
+                # second forward for R-Drop consistency regularisation
+                logits2 = []
+                for enc in encs:
+                    e = {k: v.to(DEVICE) for k, v in enc.items()}
+                    logits2.append(model(input_ids=e['input_ids'],
+                                         attention_mask=e['attention_mask'],
+                                         domain_feature=dom_feats))
+                l2 = torch.stack(logits2, dim=1)
+                ce = (F.cross_entropy(l1, labels) + F.cross_entropy(l2, labels)) / 2
+                p1, p2 = F.softmax(l1, -1), F.softmax(l2, -1)
+                kl = (F.kl_div(p1.log(), p2, reduction='batchmean') +
+                      F.kl_div(p2.log(), p1, reduction='batchmean')) / 2
+                loss = ce + args.rdrop_alpha * kl
+            else:
+                loss = F.cross_entropy(l1, labels)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             optimizer.step(); scheduler.step(); optimizer.zero_grad()
