@@ -142,8 +142,11 @@ N_FOLDS         = 5
 KFOLD_SAVE_DIR  = 'outputs/models/domain_kfold'
 SUBMISSION_PATH = 'outputs/submissions/domain_kfold_submission.csv'
 DEVICE          = 'cuda' if torch.cuda.is_available() else 'cpu'
-HIDDEN_SIZE     = {'microsoft/deberta-v3-base': 768,
-                   'microsoft/deberta-v3-large': 1024}
+
+
+def get_hidden_size(model_name: str) -> int:
+    from transformers import AutoConfig
+    return AutoConfig.from_pretrained(model_name).hidden_size
 
 
 def build_hard_negatives(df, embs, domains, pools, top_k=5, domain_negatives=True):
@@ -206,7 +209,7 @@ def train_fold(fold_idx, train_df, val_df, tr_feats, val_feats, tr_embs, tr_doma
     save_path = os.path.join(KFOLD_SAVE_DIR, f'fold_{fold_idx}')
     os.makedirs(save_path, exist_ok=True)
 
-    hidden = HIDDEN_SIZE[base_model]
+    hidden = get_hidden_size(base_model)
     encoder = build_lora_base(base_model, args.lora_r, args.lora_r * 2)
     encoder.enable_input_require_grads()
     encoder.gradient_checkpointing_enable()
@@ -331,7 +334,9 @@ def run(args):
         test_feats = np.zeros((len(test), f_dim), dtype='float32')
 
     tokenizer = AutoTokenizer.from_pretrained(args.model)
-    kf = KFold(n_splits=n_folds, shuffle=True, random_state=42)
+    # Always use the canonical 5-fold split (random_state=42 matches the
+    # baseline); --n-folds only limits how many of those folds are run.
+    kf = KFold(n_splits=N_FOLDS, shuffle=True, random_state=42)
     indices = np.arange(len(all_train))
     test_logits_sum = np.zeros((len(test), len(OPTION_COLS)))
     oof_preds, oof_actuals = [], []
@@ -351,7 +356,7 @@ def run(args):
         save_path, _ = train_fold(fold_idx, tr, va, tr_feats, va_feats, tr_embs,
                                   tr_dom, tr_pools, args.model, tokenizer, args)
 
-        hidden = HIDDEN_SIZE[args.model]
+        hidden = get_hidden_size(args.model)
         base = AutoModel.from_pretrained(args.model, use_safetensors=True)
         enc = PeftModel.from_pretrained(base, save_path)
         fold_model = DomainFusionModel(enc, hidden_size=hidden,
