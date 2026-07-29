@@ -71,3 +71,37 @@ class DomainModel:
                  temperature=cfg['temperature'])
         dm.centroids = data['centroids'].astype('float32')
         return dm
+
+
+class DomainPools:
+    """Same-domain nearest-neighbour retrieval over cached embeddings.
+
+    Uses plain NumPy cosine similarity (embeddings are unit-normalised),
+    which is trivial at ~940 rows and avoids a FAISS dependency in tests.
+    """
+
+    def __init__(self, embs: np.ndarray, domains: np.ndarray):
+        self.embs = np.asarray(embs, dtype='float32')
+        self.domains = np.asarray(domains).astype(int)
+        self.members = {
+            d: np.where(self.domains == d)[0]
+            for d in np.unique(self.domains)
+        }
+
+    def _topk(self, query_emb: np.ndarray, candidate_idx: np.ndarray,
+              k: int, exclude_idx: int) -> list:
+        cand = candidate_idx[candidate_idx != exclude_idx]
+        if len(cand) == 0:
+            return []
+        sims = self.embs[cand] @ np.asarray(query_emb, dtype='float32')
+        order = np.argsort(-sims)
+        return [int(cand[i]) for i in order[:k]]
+
+    def retrieve(self, query_emb: np.ndarray, query_domain: int,
+                 k: int, exclude_idx: int = -1) -> list:
+        pool = self.members.get(int(query_domain), np.array([], dtype=int))
+        eligible = pool[pool != exclude_idx]
+        if len(eligible) < k + 1:
+            all_idx = np.arange(len(self.embs))
+            return self._topk(query_emb, all_idx, k, exclude_idx)
+        return self._topk(query_emb, pool, k, exclude_idx)
