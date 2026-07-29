@@ -2,7 +2,7 @@
 
 **Date:** 2026-07-29
 **Author:** 23f2002777
-**Status:** Approved (design), pending spec review
+**Status:** Implemented (CPU-tested); pending Kaggle ablation run
 
 ## 1. Goal
 
