@@ -26,3 +26,28 @@ class DomainFusionHead(nn.Module):
         fused = torch.cat([pooled, dom], dim=-1)
         fused = self.drop(fused)
         return self.classifier(fused).squeeze(-1)
+
+
+class DomainFusionModel(nn.Module):
+    def __init__(self, base_model, hidden_size: int, domain_feat_dim: int,
+                 proj_dim: int = 128, dropout: float = 0.1):
+        super().__init__()
+        self.base = base_model
+        self.head = DomainFusionHead(hidden_size, domain_feat_dim, proj_dim, dropout)
+
+    def _mean_pool(self, last_hidden_state, attention_mask):
+        mask = attention_mask.unsqueeze(-1).to(last_hidden_state.dtype)
+        summed = (last_hidden_state * mask).sum(dim=1)
+        counts = mask.sum(dim=1).clamp(min=1.0)
+        return summed / counts
+
+    def forward(self, input_ids, attention_mask, domain_feature):
+        out = self.base(input_ids=input_ids, attention_mask=attention_mask)
+        pooled = self._mean_pool(out.last_hidden_state, attention_mask)
+        return self.head(pooled, domain_feature)
+
+    def save_head(self, path: str) -> None:
+        torch.save(self.head.state_dict(), path)
+
+    def load_head(self, path: str) -> None:
+        self.head.load_state_dict(torch.load(path, map_location='cpu'))
