@@ -2,7 +2,36 @@
 
 **Date:** 2026-07-29
 **Author:** 23f2002777
-**Status:** Implemented (CPU-tested); pending Kaggle ablation run
+**Status:** COMPLETE — negative result. Domain additions do not beat the 0.75477
+baseline (GPU experiments on RTX 4060, Jul 2026). See §0 Outcome.
+
+## 0. Outcome (empirical, RTX 4060 GPU runs)
+
+All runs: single fold of the canonical 5-fold split (train 752 / val 188),
+DeBERTa-v3-base + LoRA, rdrop-alpha 0, aug 3 (except where noted). OOF = val
+MAP@3 on the 188 held-out (in-distribution) training questions; note the
+dataset's large val≫Kaggle gap (val ~0.9 → Kaggle ~0.75), so OOF is a ceiling,
+not a Kaggle predictor.
+
+| Architecture | Domain levers | Best OOF | Verdict |
+|---|---|---|---|
+| `AutoModel` + mean-pool + fresh fusion head (`DomainFusionModel`) | fusion + domain-neg | 0.6755 (conv. E33) | Weak — from-scratch head caps low |
+| `AutoModelForSequenceClassification` + additive fusion (`DomainAdditiveModel`) | fusion + domain-neg, no context | 0.9858 (E9) | Baseline-strength head; **fusion inert** |
+| same, `--inject-context` (ml 384) | context + domain-neg | ~0.66 (killed E10) | Context injection **hurts** |
+
+**Key finding — domain fusion is mathematically inert.** The domain feature
+depends only on the prompt, so it is identical across a question's 5 options.
+Its contribution is therefore a constant added to all 5 option scores, which
+cannot change their ranking (softmax/argmax are shift-invariant). The head
+receives ~zero gradient and stays at its zero init (verified: output-layer
+L2 = 0.021 after training). This holds for **both** fusion architectures. The
+0.675→0.986 jump was entirely the head-swap fix, nothing to do with domains.
+
+**Conclusion.** A per-question domain signal cannot discriminate *within* a
+question, so "soft domain embedding fusion" cannot help MCQ answer-ranking.
+Context injection — the one lever that changes per-option text — actively hurt
+here (noise from injected Q&A crowding the real question at ml 384). Net: keep
+the 0.75477 baseline. Code, tests, and this record are retained for reference.
 
 ## 1. Goal
 
