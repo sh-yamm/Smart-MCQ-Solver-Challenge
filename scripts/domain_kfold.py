@@ -162,14 +162,19 @@ def build_hard_negatives(df, embs, domains, pools, top_k=5, domain_negatives=Tru
     return hard_negs
 
 
-def build_lora_base(model_name, lora_r, lora_alpha):
-    from transformers import AutoModel
+def build_lora_seqcls(model_name, lora_r, lora_alpha):
+    """LoRA-wrap AutoModelForSequenceClassification(num_labels=1) — same strong
+    pretrained-style head as the winning baseline (classifier + pooler saved in
+    full via modules_to_save). Used by DomainAdditiveModel."""
+    from transformers import AutoModelForSequenceClassification
     from peft import get_peft_model, LoraConfig, TaskType
-    base = AutoModel.from_pretrained(model_name, use_safetensors=True)
+    base = AutoModelForSequenceClassification.from_pretrained(
+        model_name, num_labels=1, use_safetensors=True)
     cfg = LoraConfig(
-        task_type=TaskType.FEATURE_EXTRACTION,
+        task_type=TaskType.SEQ_CLS,
         r=lora_r, lora_alpha=lora_alpha, lora_dropout=0.1,
-        target_modules=['query_proj', 'key_proj', 'value_proj'], bias='none',
+        target_modules=['query_proj', 'key_proj', 'value_proj'],
+        modules_to_save=['classifier', 'pooler'], bias='none',
     )
     return get_peft_model(base, cfg)
 
@@ -201,7 +206,7 @@ def score_df(model, tokenizer, df, domain_feats, batch_size=16, max_length=384):
 def train_fold(fold_idx, train_df, val_df, tr_feats, val_feats, tr_embs, tr_domains,
                tr_pools, base_model, tokenizer, args):
     from src.metrics import map_at_k
-    from src.domain_model import DomainFusionModel
+    from src.domain_model import DomainAdditiveModel
     from torch.utils.data import DataLoader
     from transformers import get_linear_schedule_with_warmup
     import wandb
@@ -209,12 +214,11 @@ def train_fold(fold_idx, train_df, val_df, tr_feats, val_feats, tr_embs, tr_doma
     save_path = os.path.join(KFOLD_SAVE_DIR, f'fold_{fold_idx}')
     os.makedirs(save_path, exist_ok=True)
 
-    hidden = get_hidden_size(base_model)
-    encoder = build_lora_base(base_model, args.lora_r, args.lora_r * 2)
+    encoder = build_lora_seqcls(base_model, args.lora_r, args.lora_r * 2)
     encoder.enable_input_require_grads()
     encoder.gradient_checkpointing_enable()
-    model = DomainFusionModel(encoder, hidden_size=hidden,
-                              domain_feat_dim=args.n_domains + 384).to(DEVICE)
+    model = DomainAdditiveModel(encoder,
+                                domain_feat_dim=args.n_domains + 384).to(DEVICE)
 
     hard_negs = build_hard_negatives(train_df, tr_embs, tr_domains, tr_pools,
                                      top_k=5, domain_negatives=args.domain_negatives)
@@ -298,11 +302,11 @@ def train_fold(fold_idx, train_df, val_df, tr_feats, val_feats, tr_embs, tr_doma
 def run(args):
     import wandb
     from sklearn.model_selection import KFold
-    from transformers import AutoTokenizer, AutoModel
+    from transformers import AutoTokenizer, AutoModelForSequenceClassification
     from peft import PeftModel
     from src.data import load_train, load_test, make_submission
     from src.domains import DomainModel, encode_prompts
-    from src.domain_model import DomainFusionModel
+    from src.domain_model import DomainAdditiveModel
     from src.metrics import map_at_k
 
     n_folds = args.n_folds
@@ -363,11 +367,11 @@ def run(args):
         save_path, _ = train_fold(fold_idx, tr, va, tr_feats, va_feats, tr_embs,
                                   tr_dom, tr_pools, args.model, tokenizer, args)
 
-        hidden = get_hidden_size(args.model)
-        base = AutoModel.from_pretrained(args.model, use_safetensors=True)
+        base = AutoModelForSequenceClassification.from_pretrained(
+            args.model, num_labels=1, use_safetensors=True)
         enc = PeftModel.from_pretrained(base, save_path)
-        fold_model = DomainFusionModel(enc, hidden_size=hidden,
-                                       domain_feat_dim=args.n_domains + 384).to(DEVICE)
+        fold_model = DomainAdditiveModel(enc,
+                                         domain_feat_dim=args.n_domains + 384).to(DEVICE)
         fold_model.load_head(os.path.join(save_path, 'head.pt'))
         fold_model.eval()
 
