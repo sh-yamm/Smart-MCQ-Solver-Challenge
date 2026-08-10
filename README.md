@@ -309,3 +309,70 @@ Tracked metrics per run:
 | M4 | Jul 15, 2026 | LoRA fine-tuning | Done |
 | M5 | Jul 21, 2026 | Ensembling | Done |
 | Final | Jul 26, 2026 | Final submission | Pending |
+
+---
+
+## Deployment
+
+The best model is served as an interactive **Streamlit** web app on **Streamlit
+Community Cloud** (the +5 deployment bonus).
+
+**Live app:** https://smart-mcq-solver-app-shyam.streamlit.app
+
+### Structure
+
+The deployment code lives in the [`space/`](space/) directory of this repo:
+
+```
+space/
+├── streamlit_app.py       # Streamlit UI + inference (scores each option, ranks top-3)
+├── requirements.txt       # streamlit, torch, transformers, peft, sentencepiece
+├── .streamlit/config.toml # server config (file-watcher disabled)
+└── model/                 # bundled DeBERTa-v3-base LoRA adapter (~6 MB)
+```
+
+Streamlit Community Cloud's free tier can only deploy from **public** GitHub
+repositories, so the app is hosted from a **separate public mirror**
+([`sh-yamm/smart-mcq-solver-app`](https://github.com/sh-yamm/smart-mcq-solver-app))
+that contains the contents of `space/` at its root. This keeps the full project
+(training code, notebooks, report) **private** in this repo while exposing only
+the small demo app publicly.
+
+- **Model served:** a single DeBERTa-v3-base + LoRA adapter (one fold of the
+  5-fold ensemble). Inference is CPU-friendly — five short forward passes per
+  question — so it runs comfortably on the free CPU tier.
+- **Base weights:** `microsoft/deberta-v3-base` is downloaded from the Hugging
+  Face Hub on first run (~370 MB); the LoRA adapter is bundled in `model/`.
+
+### Interface
+
+1. The user types a **question** and its **five options (A–E)**, or loads one of
+   three real questions from the competition test set via the example buttons.
+2. On **Solve**, each `(prompt, option)` pair is scored by the fine-tuned model;
+   the five logits are soft-maxed to confidences.
+3. The app returns the **top-3 options in ranked order** (the MAP@3 format) with
+   per-option confidence bars.
+
+### Run the app locally
+
+```bash
+pip install -r space/requirements.txt
+streamlit run space/streamlit_app.py
+```
+
+### Why a second, public repository?
+
+This main repository is **private** (as required, for instructor access and to
+prevent copying). However, **Streamlit Community Cloud's free tier can only
+deploy from public GitHub repositories**. To satisfy both constraints, a small
+**companion public repository** was created solely for hosting the live demo:
+
+> **[`sh-yamm/smart-mcq-solver-app`](https://github.com/sh-yamm/smart-mcq-solver-app)** —
+> a public mirror containing only the deployment app (the contents of `space/`
+> at its root: `streamlit_app.py`, `requirements.txt`, `.streamlit/config.toml`,
+> and the bundled `model/` adapter). It deliberately contains **no** training
+> code, notebooks, EDA, or report — those remain private here. Streamlit
+> Community Cloud deploys from that public repo, giving a live public URL while
+> this full project stays private.
+
+![Smart MCQ Solver — deployed Streamlit interface](deployment.png)
