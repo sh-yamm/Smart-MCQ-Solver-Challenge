@@ -1,0 +1,6 @@
+# Disable Streamlit's module file-watcher: it introspects torch/transformers
+# modules during script execution and corrupts their lazy imports
+# (ImportError: cannot import name 'AutoTokenizer'). Off = no hot-reload, which
+# is irrelevant for a deployed app.
+[server]
+fileWatcherType = "none"

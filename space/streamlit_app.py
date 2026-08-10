@@ -17,16 +17,18 @@ BASE_MODEL = "microsoft/deberta-v3-base"
 MODEL_DIR = os.path.join(os.path.dirname(__file__), "model")
 MAX_LEN = 256
 
+# Three real questions from the competition test set (data/test.csv),
+# boilerplate wrappers stripped for readability.
 EXAMPLES = {
-    "Capital of France": (
-        "What is the capital of France?",
-        ["Berlin", "Paris", "Rome", "Madrid", "Lisbon"]),
-    "Photosynthesis": (
-        "Which gas do plants primarily absorb from the atmosphere for photosynthesis?",
-        ["Oxygen", "Nitrogen", "Carbon dioxide", "Hydrogen", "Helium"]),
-    "General relativity": (
-        "Who developed the theory of general relativity?",
-        ["Isaac Newton", "Niels Bohr", "Albert Einstein", "Galileo Galilei", "Max Planck"]),
+    "Why the sun looks yellow": (
+        "What is the reason for the sun appearing slightly yellowish when viewed from Earth?",
+        ["The sun appears yellowish due to a reflection of the Earth's atmosphere.", "The longer wavelengths of light, such as red and yellow, are not scattered away and are directly visible when looking towards the sun.", "The sun appears yellowish due to the scattering of all colors of light, mainly blue and green, in the Earth's atmosphere.", "The sun emits a yellow light due to its own spectrum, which is visible when viewed from Earth.", "The atmosphere absorbs the shorter wavelengths of light, such as blue and red, leaving only the longer wavelengths of light, such as green and yellow, visible when looking towards the sun."]),
+    "Landau-Lifshitz-Gilbert eq.": (
+        "What is the Landau-Lifshitz-Gilbert equation used for in physics?",
+        ["The Landau-Lifshitz-Gilbert equation is a differential equation used to describe the precessional motion of magnetization M in a liquid, and is commonly used in micromagnetics to model the effects of a magnetic field on ferromagnetic materials.", "The Landau-Lifshitz-Gilbert equation is a differential equation used to describe the precessional motion of magnetization M in a solid, and is commonly used in astrophysics to model the effects of a magnetic field on celestial bodies.", "The Landau-Lifshitz-Gilbert equation is a differential equation used to describe the precessional motion of magnetization M in a solid, and is commonly used in micromagnetics to model the effects of a magnetic field on ferromagnetic materials.", "The Landau-Lifshitz-Gilbert equation is a differential equation used to describe the precessional motion of magnetization M in a solid, and is commonly used in macro-magnetics to model the effects of a magnetic field on ferromagnetic materials.", "The Landau-Lifshitz-Gilbert equation is a differential equation used to describe the precessional motion of magnetization M in a liquid, and is commonly used in macro-magnetics to model the effects of a magnetic field on ferromagnetic materials."]),
+    "JWST galaxy redshift": (
+        "What is the estimated redshift of CEERS-93316, a candidate high-redshift galaxy observed by the James Webb Space Telescope?",
+        ["Approximately z = 6.0, corresponding to 1 billion years after the Big Bang.", "Approximately z = 16.7, corresponding to 235.8 million years after the Big Bang.", "Approximately z = 3.0, corresponding to 5 billion years after the Big Bang.", "Approximately z = 10.0, corresponding to 13 billion years after the Big Bang.", "Approximately z = 13.0, corresponding to 30 billion light-years away from Earth."]),
 }
 
 st.set_page_config(page_title="Smart MCQ Solver", page_icon="🧠", layout="centered")
