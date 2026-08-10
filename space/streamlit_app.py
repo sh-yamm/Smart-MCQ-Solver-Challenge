@@ -8,9 +8,14 @@ scores are soft-maxed to confidences and the top-3 options are shown.
 
 import os
 import torch
+# Streamlit's file-watcher introspects torch.classes on every rerun, which raises
+# and corrupts the transformers lazy import ("cannot import name AutoTokenizer").
+# Neutralising torch.classes' path stops that, and we also defer the heavy
+# transformers/peft imports into the cached loader below so they never run during
+# the watched module pass. Together this works on Streamlit Cloud (where the
+# fileWatcherType config is not reliably honored).
+torch.classes.__path__ = []
 import streamlit as st
-from transformers import AutoTokenizer, AutoModelForSequenceClassification
-from peft import PeftModel
 
 OPTIONS = ["A", "B", "C", "D", "E"]
 BASE_MODEL = "microsoft/deberta-v3-base"
@@ -36,6 +41,8 @@ st.set_page_config(page_title="Smart MCQ Solver", page_icon="🧠", layout="cent
 
 @st.cache_resource(show_spinner="Loading DeBERTa-v3 model (first run downloads ~370 MB)...")
 def load_model():
+    from transformers import AutoTokenizer, AutoModelForSequenceClassification
+    from peft import PeftModel
     tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR)
     base = AutoModelForSequenceClassification.from_pretrained(
         BASE_MODEL, num_labels=1, use_safetensors=True)
